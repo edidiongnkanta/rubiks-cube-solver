@@ -34,9 +34,10 @@ const OPPOSITE_FACE = [3, 4, 5, 0, 1, 2] as const;
 const MAX_PHASE1_DEPTH = 12;
 const MAX_TOTAL_LENGTH = 24;
 const MAX_PHASE2_DEPTH = 14;
-// Three axis searches use 6.5M nodes each; the inverse-cube search uses the remaining 0.5M.
-const AXIS_NODE_BUDGET = 6_500_000;
-const INVERSE_NODE_BUDGET = 500_000;
+// 30M total: each axis is capped at 10M; reserve 750K for inverse search (2.5% of the total).
+const TWO_PHASE_NODE_BUDGET = 30_000_000;
+const AXIS_NODE_BUDGET = 10_000_000;
+const INVERSE_NODE_BUDGET = 750_000;
 const SLICE_GOAL = getSlice(SOLVED_CUBE);
 const COORDINATE_SIZE = {
   twist: 2187,
@@ -131,7 +132,6 @@ const phase2UDEdgeSlicePrune = buildPruningTable(
 
 export let lastSolveNodeCount = 0;
 export let lastSolveStageNodeCounts = { ud: 0, rl: 0, fb: 0, inverse: 0 };
-export let lastTwoPhaseSolutionLength = 0;
 
 export function formatSolution(moves: readonly number[]): string {
   return moves.map((move) => {
@@ -292,7 +292,6 @@ export function solve(cube: Cube): number[] {
   assertValidCube(cube);
   lastSolveNodeCount = 0;
   lastSolveStageNodeCounts = { ud: 0, rl: 0, fb: 0, inverse: 0 };
-  lastTwoPhaseSolutionLength = 0;
   if (isSolved(cube)) return [];
 
   const verifies = (start: Cube, moves: readonly number[]): boolean => {
@@ -307,12 +306,18 @@ export function solve(cube: Cube): number[] {
   let solution: number[] | undefined;
 
   for (const { stage, axis } of orientations) {
+    const nodesUsed = Object.values(lastSolveStageNodeCounts)
+      .reduce((sum, nodes) => sum + nodes, 0);
+    const axisBudget = Math.min(
+      AXIS_NODE_BUDGET,
+      Math.max(0, TWO_PHASE_NODE_BUDGET - nodesUsed - INVERSE_NODE_BUDGET),
+    );
     const orientedCube = axis === null
       ? cube
       : cubeFromFacelets(rotateFacelets90(cubeToFacelets(cube), axis));
     const result = searchOrientation(
       orientedCube,
-      AXIS_NODE_BUDGET,
+      axisBudget,
       solution?.length ?? MAX_TOTAL_LENGTH + 1,
       false,
     );
@@ -339,7 +344,11 @@ export function solve(cube: Cube): number[] {
 
   const inverseResult = searchOrientation(
     inverseCube(cube),
-    INVERSE_NODE_BUDGET,
+    Math.min(
+      INVERSE_NODE_BUDGET,
+      Math.max(0, TWO_PHASE_NODE_BUDGET - Object.values(lastSolveStageNodeCounts)
+        .reduce((sum, nodes) => sum + nodes, 0)),
+    ),
     solution?.length ?? MAX_TOTAL_LENGTH + 1,
     false,
   );
@@ -360,7 +369,6 @@ export function solve(cube: Cube): number[] {
   if (!verifies(cube, solution)) {
     throw new Error("Solver produced a sequence that does not solve the input cube");
   }
-  lastTwoPhaseSolutionLength = solution.length;
   return solution;
 }
 
@@ -396,7 +404,8 @@ async function selfTest(): Promise<void> {
       `${basename(dirname(file))}: final ${solution.length} moves; ` +
       `nodes=${lastSolveNodeCount} (UD=${lastSolveStageNodeCounts.ud}, ` +
       `RL=${lastSolveStageNodeCounts.rl}, FB=${lastSolveStageNodeCounts.fb}, ` +
-      `inverse=${lastSolveStageNodeCounts.inverse}; ${totalNodes} cumulative)`,
+      `inverse=${lastSolveStageNodeCounts.inverse}; ` +
+      `${totalNodes} cumulative)`,
     );
   }
   console.log("PASS");
