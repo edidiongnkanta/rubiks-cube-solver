@@ -1,7 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { homedir } from "node:os";
 
 export interface Cube {
   cp: number[];
@@ -49,7 +48,7 @@ const QUARTER_TURNS: Record<Face, Cube> = {
   },
   B: {
     cp: [0, 1, 3, 7, 4, 5, 2, 6], co: [0, 0, 1, 2, 0, 0, 2, 1],
-    ep: [0, 1, 2, 11, 4, 5, 6, 10, 8, 9, 7, 3], eo: [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 1],
+    ep: [0, 1, 2, 11, 4, 5, 6, 10, 8, 9, 3, 7], eo: [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 1],
   },
 };
 
@@ -227,6 +226,73 @@ export function cubeToFacelets(cube: Cube): string {
   }
   if (facelets.includes("?")) throw new Error("Facelet conversion left an empty sticker");
   return facelets.join("");
+}
+
+type Vector = readonly [number, number, number];
+
+const FACE_LAYOUT: Record<Face, { normal: Vector; right: Vector; down: Vector }> = {
+  U: { normal: [0, 1, 0], right: [1, 0, 0], down: [0, 0, 1] },
+  R: { normal: [1, 0, 0], right: [0, 0, -1], down: [0, -1, 0] },
+  F: { normal: [0, 0, 1], right: [1, 0, 0], down: [0, -1, 0] },
+  D: { normal: [0, -1, 0], right: [1, 0, 0], down: [0, 0, -1] },
+  L: { normal: [-1, 0, 0], right: [0, 0, 1], down: [0, -1, 0] },
+  B: { normal: [0, 0, -1], right: [-1, 0, 0], down: [0, -1, 0] },
+};
+
+function rotateVector(vector: Vector, axis: "R" | "F"): Vector {
+  const [x, y, z] = vector;
+  return axis === "R" ? [x, -z, y] : [y, -x, z];
+}
+
+function faceForNormal(normal: Vector): Face {
+  const face = (Object.keys(FACE_LAYOUT) as Face[]).find((candidate) =>
+    FACE_LAYOUT[candidate].normal.every((component, i) => component === normal[i]));
+  if (!face) throw new Error("Rotation produced an invalid face normal");
+  return face;
+}
+
+export function rotateFace90(face: Face, axis: "R" | "F"): Face {
+  if (axis !== "R" && axis !== "F") throw new Error(`Invalid rotation axis: ${axis}`);
+  const layout = FACE_LAYOUT[face];
+  if (!layout) throw new Error(`Invalid face: ${face}`);
+  return faceForNormal(rotateVector(layout.normal, axis));
+}
+
+export function rotateFacelets90(facelets: string, axis: "R" | "F"): string {
+  if (facelets.length !== 54 || [...facelets].some((face) => !("URFDLB".includes(face)))) {
+    throw new Error("Expected 54 facelets using only URFDLB");
+  }
+  if (axis !== "R" && axis !== "F") throw new Error(`Invalid rotation axis: ${axis}`);
+
+  const rotated = Array<string>(54);
+  for (let index = 0; index < 54; index++) {
+    const sourceFace = "URFDLB"[Math.floor(index / 9)] as Face;
+    const sourceLayout = FACE_LAYOUT[sourceFace];
+    const withinFace = index % 9;
+    const row = Math.floor(withinFace / 3);
+    const column = withinFace % 3;
+    const position: Vector = [
+      sourceLayout.normal[0] + (column - 1) * sourceLayout.right[0] + (row - 1) * sourceLayout.down[0],
+      sourceLayout.normal[1] + (column - 1) * sourceLayout.right[1] + (row - 1) * sourceLayout.down[1],
+      sourceLayout.normal[2] + (column - 1) * sourceLayout.right[2] + (row - 1) * sourceLayout.down[2],
+    ];
+    const destinationPosition = rotateVector(position, axis);
+    const destinationFace = faceForNormal(rotateVector(sourceLayout.normal, axis));
+    const destinationLayout = FACE_LAYOUT[destinationFace];
+    const relative: Vector = [
+      destinationPosition[0] - destinationLayout.normal[0],
+      destinationPosition[1] - destinationLayout.normal[1],
+      destinationPosition[2] - destinationLayout.normal[2],
+    ];
+    const destinationColumn = relative[0] * destinationLayout.right[0] +
+      relative[1] * destinationLayout.right[1] + relative[2] * destinationLayout.right[2] + 1;
+    const destinationRow = relative[0] * destinationLayout.down[0] +
+      relative[1] * destinationLayout.down[1] + relative[2] * destinationLayout.down[2] + 1;
+    const destinationIndex = "URFDLB".indexOf(destinationFace) * 9 + destinationRow * 3 + destinationColumn;
+    const colorFace = facelets[index] as Face;
+    rotated[destinationIndex] = rotateFace90(colorFace, axis);
+  }
+  return rotated.join("");
 }
 
 export function isSolved(cube: Cube): boolean {
@@ -422,6 +488,46 @@ function buildCoordinateMoveTable(
 export const twistMove = buildCoordinateMoveTable(2187, setTwist, getTwist);
 export const flipMove = buildCoordinateMoveTable(2048, setFlip, getFlip);
 export const sliceMove = buildCoordinateMoveTable(495, setSlice, getSlice);
+export const cornerPermMove = buildCoordinateMoveTable(40320, setCornerPerm, getCornerPerm);
+
+function buildEdgePermutationSlotMoves(): { ud: Uint8Array; slice: Uint8Array } {
+  const ud = new Uint8Array(495 * MOVE_TOKENS.length * 8);
+  const slice = new Uint8Array(495 * MOVE_TOKENS.length * 4);
+  const slicePositions: number[][] = [];
+  for (let coordinate = 0; coordinate < 495; coordinate++) {
+    const state = setSlice(cloneCube(SOLVED_CUBE), coordinate);
+    slicePositions.push(state.ep.flatMap((piece, position) => piece >= 8 ? [position] : []));
+  }
+  for (let move = 0; move < MOVE_TOKENS.length; move++) {
+    const edgeMove = MOVE_CUBES.get(MOVE_TOKENS[move])!.ep;
+    const destination = Array<number>(12);
+    for (let position = 0; position < 12; position++) destination[edgeMove[position]] = position;
+    for (let coordinate = 0; coordinate < 495; coordinate++) {
+      const currentSlicePositions = slicePositions[coordinate];
+      const nextSlicePositions = slicePositions[sliceMove[coordinate][move]];
+      const currentUdPositions = Array.from({ length: 12 }, (_, position) => position)
+        .filter((position) => !currentSlicePositions.includes(position));
+      const nextUdPositions = Array.from({ length: 12 }, (_, position) => position)
+        .filter((position) => !nextSlicePositions.includes(position));
+      const base = (coordinate * MOVE_TOKENS.length + move);
+      for (let slot = 0; slot < 8; slot++) {
+        const nextSlot = nextUdPositions.indexOf(destination[currentUdPositions[slot]]);
+        if (nextSlot < 0) throw new Error("Move did not preserve the UD-edge group");
+        ud[base * 8 + slot] = nextSlot;
+      }
+      for (let slot = 0; slot < 4; slot++) {
+        const nextSlot = nextSlicePositions.indexOf(destination[currentSlicePositions[slot]]);
+        if (nextSlot < 0) throw new Error("Move did not preserve the slice-edge group");
+        slice[base * 4 + slot] = nextSlot;
+      }
+    }
+  }
+  return { ud, slice };
+}
+
+const edgePermutationSlotMoves = buildEdgePermutationSlotMoves();
+export const udEdgePermSlotMove = edgePermutationSlotMoves.ud;
+export const slicePermSlotMove = edgePermutationSlotMoves.slice;
 
 async function findCubeFiles(directory: string): Promise<string[]> {
   const entries = await readdir(directory, { withFileTypes: true });
@@ -436,6 +542,13 @@ async function findCubeFiles(directory: string): Promise<string[]> {
 
 async function selfTest(): Promise<void> {
   let failed = false;
+  try {
+    for (const move of MOVE_TOKENS) assertValidCube(applyMove(SOLVED_CUBE, move));
+    console.log("PASS single-move cube validity");
+  } catch (error) {
+    console.log(`FAIL single-move cube validity: ${error instanceof Error ? error.message : String(error)}`);
+    failed = true;
+  }
   const scramble = parseMoves("R U F2 L' D B2");
   if (isSolved(applySequence(SOLVED_CUBE, [...scramble, ...inverseMoveSequence(scramble)]))) {
     console.log("PASS scramble/inverse");
@@ -463,7 +576,7 @@ async function selfTest(): Promise<void> {
     failed = true;
   }
   const practiceInput = resolve(process.argv[2] ?? join(
-    homedir(), "workspace/makefun/rubiks-cube-solver-kit/unpacked/rubiks-cube-solver-01-run-20261206-kit/practice/input",
+    "/tmp/kitref/practice/input",
   ));
   let files: string[];
   try {
