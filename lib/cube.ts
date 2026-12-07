@@ -322,6 +322,88 @@ export function setSlice(cube: Cube, coordinate: number): Cube {
   return cube;
 }
 
+function rankPermutation(permutation: readonly number[]): number {
+  let rank = 0;
+  for (let i = 0; i < permutation.length; i++) {
+    let smaller = 0;
+    for (let j = i + 1; j < permutation.length; j++) {
+      if (permutation[j] < permutation[i]) smaller++;
+    }
+    rank = rank * (permutation.length - i) + smaller;
+  }
+  return rank;
+}
+
+function unrankPermutation(coordinate: number, size: number, label: string): number[] {
+  const factorial = (value: number): number => {
+    let result = 1;
+    for (let i = 2; i <= value; i++) result *= i;
+    return result;
+  };
+  if (!Number.isInteger(coordinate) || coordinate < 0 || coordinate >= factorial(size)) {
+    throw new RangeError(`${label} coordinate must be 0..${factorial(size) - 1}`);
+  }
+  let remaining = coordinate;
+  const available = Array.from({ length: size }, (_, i) => i);
+  const permutation = Array<number>(size);
+  for (let i = 0; i < size; i++) {
+    const unit = factorial(size - i - 1);
+    const index = Math.floor(remaining / unit);
+    remaining %= unit;
+    permutation[i] = available.splice(index, 1)[0];
+  }
+  return permutation;
+}
+
+export function getCornerPerm(cube: Cube): number {
+  return rankPermutation(cube.cp);
+}
+
+export function setCornerPerm(cube: Cube, coordinate: number): Cube {
+  cube.cp = unrankPermutation(coordinate, 8, "Corner permutation");
+  return cube;
+}
+
+export function getSlicePerm(cube: Cube): number {
+  const pieces: number[] = [];
+  for (let position = 0; position < 12; position++) {
+    if (cube.ep[position] >= 8) pieces.push(cube.ep[position] - 8);
+  }
+  if (pieces.length !== 4) throw new Error("Cube does not contain four UD-slice edges");
+  return rankPermutation(pieces);
+}
+
+export function setSlicePerm(cube: Cube, coordinate: number): Cube {
+  const positions: number[] = [];
+  for (let position = 0; position < 12; position++) {
+    if (cube.ep[position] >= 8) positions.push(position);
+  }
+  if (positions.length !== 4) throw new Error("Cube does not contain four UD-slice edges");
+  const permutation = unrankPermutation(coordinate, 4, "Slice permutation");
+  for (let i = 0; i < 4; i++) cube.ep[positions[i]] = permutation[i] + 8;
+  return cube;
+}
+
+export function getUDEdgePerm(cube: Cube): number {
+  const pieces: number[] = [];
+  for (let position = 0; position < 12; position++) {
+    if (cube.ep[position] < 8) pieces.push(cube.ep[position]);
+  }
+  if (pieces.length !== 8) throw new Error("Cube does not contain eight non-slice edges");
+  return rankPermutation(pieces);
+}
+
+export function setUDEdgePerm(cube: Cube, coordinate: number): Cube {
+  const positions: number[] = [];
+  for (let position = 0; position < 12; position++) {
+    if (cube.ep[position] < 8) positions.push(position);
+  }
+  if (positions.length !== 8) throw new Error("Cube does not contain eight non-slice edges");
+  const permutation = unrankPermutation(coordinate, 8, "UD-edge permutation");
+  for (let i = 0; i < 8; i++) cube.ep[positions[i]] = permutation[i];
+  return cube;
+}
+
 function buildCoordinateMoveTable(
   size: number,
   setter: (cube: Cube, coordinate: number) => Cube,
@@ -359,6 +441,25 @@ async function selfTest(): Promise<void> {
     console.log("PASS scramble/inverse");
   } else {
     console.log("FAIL scramble/inverse");
+    failed = true;
+  }
+  try {
+    for (const coordinate of [0, 1, 42, 40319]) {
+      if (getCornerPerm(setCornerPerm(cloneCube(SOLVED_CUBE), coordinate)) !== coordinate) {
+        throw new Error("corner permutation coordinate round-trip mismatch");
+      }
+      if (getUDEdgePerm(setUDEdgePerm(cloneCube(SOLVED_CUBE), coordinate)) !== coordinate) {
+        throw new Error("UD-edge permutation coordinate round-trip mismatch");
+      }
+    }
+    for (const coordinate of [0, 1, 11, 23]) {
+      if (getSlicePerm(setSlicePerm(cloneCube(SOLVED_CUBE), coordinate)) !== coordinate) {
+        throw new Error("slice permutation coordinate round-trip mismatch");
+      }
+    }
+    console.log("PASS permutation coordinate round-trips");
+  } catch (error) {
+    console.log(`FAIL permutation coordinate round-trips: ${error instanceof Error ? error.message : String(error)}`);
     failed = true;
   }
   const practiceInput = resolve(process.argv[2] ?? join(
